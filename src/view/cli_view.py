@@ -12,6 +12,7 @@ class CLIView:
         print(
             "Available commands:\n"
             "add_assets: Add an asset to your portfolio.\n"
+            "portfolio: Overview of current portfolio.\n"
             "help: Overview of available commands.\n"
             "quit/exit: Closing the app.\n"
         )
