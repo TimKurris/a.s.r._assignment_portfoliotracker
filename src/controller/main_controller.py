@@ -1,21 +1,17 @@
-from tabulate import tabulate
-
-# Importing classes from different files/folders.
+# Controller orchestrates flows and calls View for rendering and Model for data.
 from src.view.cli_view import CLIView
 from src.model.portfolio import Portfolio, Asset
 
-# Initiating class of controller
 class MainController:
     def __init__(self):
         self.view = CLIView()
         self._running = True
         self.portfolio = Portfolio()
     
-    # Making sure that user sees a welcome message and the overview of available commands
+    # Configuration of home screen
     def run(self):
         self._go_home()
 
-        # Setting up responses within the app including error messages
         while self._running:
             try:
                 line = self.view.prompt()
@@ -36,24 +32,28 @@ class MainController:
                 self._handle_add()
             elif cmd == "portfolio":
                 self._handle_portfolio()
+            elif cmd == "price":
+                self._handle_price()
+            elif cmd == "chart":
+                self._handle_chart()
             else:
                 self.view.show_error("Unknown command. Type 'help' to see the available commands.")
 
-    # Defining home screen
+    # Combining elements of home screen
     def _go_home(self):
         self.view.show_welcome()
         self.view.show_help()
 
-    # Defining 'add_assets' screen with two options for the user
+    # Defining 'add_assets' screen with two options for the user: 'new_aset' or 'increase_position'.
     def _handle_add(self):
         self.view.show_info("Would you like to add a new asset or increase an existing position?")
         self.view.show_info("Type 'new_asset' or 'increase_position'.\n")
-        self.view.show_info("You can type 'cancel at any point to return to the home screen.")
+        self.view.show_info("You can type 'cancel' at any point to return to the home screen.")
 
         choice = input("> ").strip().lower()
         if choice == "cancel":
             self.view.show_info("Addition canceled.")
-            self._go_home
+            self._go_home()
             return
         
         if choice == "new_asset":
@@ -61,11 +61,10 @@ class MainController:
         elif choice == "increase_position":
             self._handle_increase_position()
         else:
-            self.view.show_error("Unknown choice. Please type either 'new_asset' or 'increase_position'.")
+            self.view.show_error("Unknown choice. Please type either 'new_asset' or 'increase_position'.\n")
             self._handle_add()
 
-
-    # Setting up the follow-up questions after selecting the 'new_asset' command. 
+    # Setting up the follow-up questions after selecting the 'new_asset' command.
     def _handle_new_asset(self):
         self.view.show_info("Adding a new asset. You can type 'cancel' at any point to go back to the home screen.\n")
 
@@ -103,7 +102,7 @@ class MainController:
             self.view.show_info("Addition canceled.\n")
             self._go_home()
             return
-    
+
         # Making sure the information is corectly stored
         asset = Asset(
             ticker=ticker,
@@ -152,22 +151,125 @@ class MainController:
     # Defining the 'portfolio' screen
     def _handle_portfolio(self):
         assets = self.portfolio.list_assets()
-        if not assets:
-            self.view.show_info("Your portfolio is empty. Use 'add_assets' to add positions.")
+        self.view.render_portfolio_table(assets)
+        self._go_home()
+
+    # Defining the 'price' screen
+    def _handle_price(self):
+        self.view.show_info("Price viewer. Type 'cancel' to return to home screen.\n")
+        ticker = self.view.ask_non_numeric_text("Ticker (e.g., AAPL)", normalize=str.upper)
+        if ticker == "__CANCEL__":
+            self._go_home()
+            return
+    
+        mode = input("'current' or 'historical': ").strip().lower()
+        if mode == "cancel":
+            self._go_home()
             return
         
-        table = []
-        for a in assets:
-            table.append([
-                a.ticker,
-                a.sector,
-                a.asset_class,
-                a.quantity,
-                f"{a.purchase_price:.2f}",
-                f"{a.total_cost:.2f}",
-            ])
+        import yfinance as yf
+        import pandas as pd
+
+        if mode in ("", "current"):
+            try:
+                data = yf.Ticker(ticker).history(period="1d")
+                if data.empty:
+                    self.view.show_error(f"No price data for {ticker}.")
+                    return
+                last_close = float(data["Close"].iloc[-1])
+                df_cur = pd.DataFrame({"Date": [data.index[-1]], "Close": [last_close]}).set_index("Date")
+                self.view.render_price_table(df_cur, ticker)
+                self._go_home()
+                return
+            except Exception as e:
+                self.view.show_error(f"Failed to fetch price for {ticker}: {e}")
+                return
+    
+        elif mode == "historical":
+            period = input("Period (e.g., 1mo, 3mo, 6mo, 1y, 5y, max (default is '1mo')): ").strip() or "1mo"
+            if period.lower() == "cancel":
+                self._go_home()
+                return
+            
+            try:
+                df = yf.Ticker(ticker).history(period=period)
+                if df.empty:
+                    self.view.show_error(f"No historical data for {ticker} (period={period}).")
+                    return
+            except Exception as e:
+                self.view.show_error(f"Failed to fetch history for {ticker}: {e}")
+                return
+            
+            self.view.render_price_table(df[["Close"]], ticker, period=period)
+            self._go_home()
+            return
+            
+        else:
+            self.view.show_error("Please type 'current' or 'historical' (or 'cancel').")
+            return
+            
+    # Defining the 'chart' screen
+    def _handle_chart(self):
+        self.view.show_info("Chart generator (one or more tickers). Type 'cancel' to go back to the home screen.")
+
+        raw = input("Tickers (comma-separated, e.g., AAPL, MSFT): ").strip()
+        if raw.lower() == "cancel":
+            self._go_home()
+            return
         
-        headers = ["Ticker", "Sector", "Asset Class", "Quantity", "Purchase Price", "Total Cost"]
-        print ("\nCurrent Portfolio:\n")
-        print(tabulate(table, headers=headers, tablefmt="fancy_grid"))
-        print()
+        tickers = [t.strip().upper() for t in raw.split(",") if t.strip()]
+        if not tickers:
+            self.view.show_error("Please enter at least one ticker.")
+            return
+        
+        period = input("Period (e.g., 1mo, 3mo, 6mo, 1y, 5y, max (deafult is '1y')): ").strip() or "1y"
+        if period.lower() == "cancel":
+            self._go_home()
+            return
+        
+        interval = input("Interval between data points (e.g., 1d, 1wk, 1mo (default is '1d')): ").strip() or "1d"
+        if interval.lower() == "cancel":
+            self._go_home()
+            return
+        
+        normalize = input("Normalize to 100 at start? (yes or no (default no)): ").strip().lower() or "no"
+        if normalize == "cancel":
+            self._go_home()
+            return
+        do_normalize = normalize.startswith("yes")
+
+        try:
+            import yfinance as yf
+            import pandas as pd
+        except Exception as e:
+            self.view.show_error(f"Failed to import dependencies: {e}")
+            return
+        
+        combined = None
+        valid = []
+
+        for t in tickers:
+            try:
+                df = yf.Ticker(t).history(period=period, interval=interval)
+            except Exception as e:
+                self.view.show_error(f"Failed to fetch data for {t}: {e}")
+                continue
+
+            if df is None or df.empty:
+                self.view.show_error(f"No data for {t} (period={period}, interval={interval}). Skipping.")
+                continue
+
+            s = df["Close"].rename(t)
+            if do_normalize and not s.empty:
+                s = (s / s.iloc[0]) * 100
+
+            combined = s.to_frame() if combined is None else combined.join(s, how="outer")
+            valid.append(t)
+
+        if not valid or combined is None or combined.empty:
+            self.view.show_error("No valid data retrieved for the provided tickers.")
+            return
+
+        # Delegating the rendering process to the 'view' folder
+        self.view.render_prices_chart(combined, valid, period, interval, do_normalize)
+        self._go_home()
