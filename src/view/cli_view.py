@@ -18,6 +18,7 @@ class CLIView:
             "Available commands:\n"
             "add_assets : Add a new asset or increase an existing position.\n"
             "portfolio  : Show your current portfolio.\n"
+            "weights    : Show portfolio weights by asset / asset class / sector.\n"
             "price      : Show the current or historical price for a ticker.\n"
             "chart      : Save a price chart (one or more tickers).\n"
             "help       : Overview of available commands.\n"
@@ -143,4 +144,9 @@ class CLIView:
             print(f"Total return (%): {tr:.2f}%")
         print()
 
-    
+    # Rendering tables for weights
+    def render_weights_table(self, rows, title):
+        print(f"\n{title}\n")
+        headers = ["Category", "Value", "Weight"]
+        print(tabulate(rows, headers=headers, tablefmt="fancy_grid"))
+        print()

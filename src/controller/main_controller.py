@@ -36,6 +36,8 @@ class MainController:
                 self._handle_price()
             elif cmd == "chart":
                 self._handle_chart()
+            elif cmd == "weights":
+                self._handle_weights()
             else:
                 self.view.show_error("Unknown command. Type 'help' to see the available commands.")
 
@@ -148,18 +150,14 @@ class MainController:
         self.view.show_info(f"New quantity: {asset.quantity:.2f}, Weighted average price: {asset.purchase_price:.2f}")
         self._go_home()
 
-    # Defining the 'portfolio' screen
-    def _handle_portfolio(self):
+    # General method to fetch the latest prices and company name
+    def _refresh_market(self):
         assets = self.portfolio.list_assets()
-        if not assets:
-            self.view.show_info("Your portfolio is empty. Use 'add_assets' to add positions.")
-            return
-        
-        
-        import yfinance as yf
-        
         price_dict = {}
         name_dict = {}
+
+        import yfinance as yf
+
         for a in assets:
             ticker = a.ticker
             try:
@@ -174,8 +172,18 @@ class MainController:
                 name_dict[ticker] = info.get("shortName") or info.get("longName") or ticker
             except Exception:
                 name_dict[ticker] = ticker
-        
+
         self.portfolio.update_current_prices(price_dict)
+        return name_dict
+    
+    # Defining the 'portfolio' screen
+    def _handle_portfolio(self):
+        assets = self.portfolio.list_assets()
+        if not assets:
+            self.view.show_info("Your portfolio is empty. Use 'add_assets' to add positions.")
+            return
+        
+        name_dict = self._refresh_market()
         
         rows = []
         for a in assets:
@@ -199,16 +207,12 @@ class MainController:
                 ("N/A" if ret_pct is None else f"{ret_pct:.2f}%"),
             ])
 
-        total_invested = self.portfolio.total_invested_value()
-        total_current = self.portfolio.total_current_value()
-        total_gain = self.portfolio.total_unrealized_gain()
-        total_return_pct = self.portfolio.total_return_pct()
-
+        
         summary = {
-            "total_invested": total_invested,
-            "total_current": total_current,
-            "total_gain": total_gain,
-            "total_return_pct": total_return_pct,
+            "total_invested": self.portfolio.total_invested_value(),
+            "total_current": self.portfolio.total_current_value(),
+            "total_gain": self.portfolio.total_unrealized_gain(),
+            "total_return_pct": self.portfolio.total_return_pct(),
         }
 
         self.view.render_portfolio_with_market(rows, summary)
@@ -335,3 +339,42 @@ class MainController:
         # Delegating the rendering process to the 'view' folder
         self.view.render_prices_chart(combined, valid, period, interval, do_normalize)
         self._go_home()
+
+    # Method that handles the 'weights' command
+    def _handle_weights(self):
+        if self.portfolio.is_empty():
+            self.view.show_info("Your portfolio is empty. Add assets first.")
+            return
+        
+        _ = self._refresh_market()
+
+        total = self.portfolio.total_current_value()
+        if total is None or total == 0:
+            self.view.show_error("Cannot calculate weights: no current values available.")
+            return
+        
+        self.view.show_info(f"\nCurrent portfolio value: {total:,.2f}\n")
+
+        self.view.show_info("Show weights by: asset / asset_class / sector")
+        choice = input("> ").strip().lower() or "asset"
+        if choice not in ["asset", "asset_class", "sector"]:
+            self.view.show_error("Invalid choice. Please choose: asset / asset class / sector.")
+            return
+        
+        group_values = {}
+        for a in self.portfolio.list_assets():
+            key = a.ticker if choice == "asset" else (a.asset_class if choice == "asset_class" else a.sector)
+            value = a.current_value if a.current_value is not None else a.total_cost
+            group_values[key] = group_values.get(key, 0) + value
+
+        rows = []
+        for group, value in group_values.items():
+            weight = (value / total) * 100
+            rows.append([group, f"{value:,.2f}", f"{weight:.2f}%"])
+        rows.sort(key=lambda x: float(x[1].replace(',', '')), reverse=True)
+
+        self.view.render_weights_table(rows, title=f"Weights by {choice}:")
+        self._go_home()
+
+
+    
