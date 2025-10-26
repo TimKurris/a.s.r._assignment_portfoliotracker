@@ -5,6 +5,7 @@ from tabulate import tabulate
 import matplotlib.pyplot as plt
 import os
 from datetime import datetime
+import textwrap
 
 
 class CLIView:
@@ -69,28 +70,6 @@ class CLIView:
             f"Quantity: {asset.quantity} | Purchase Price: {asset.purchase_price}\n"
         )
 
-    # Rendering the portfolio table
-    def render_portfolio_table(self, assets: Iterable):
-        assets = list(assets)
-        if not assets:
-            print("Your portfolio is empty. Use 'add_assets' to add positions.")
-            return
-
-        rows = []
-        for a in assets:
-            rows.append([
-                a.ticker,
-                a.sector,
-                a.asset_class,
-                a.quantity,
-                f"{a.purchase_price:.2f}",
-                f"{a.total_cost:.2f}",
-            ])
-        headers = ["Ticker", "Sector", "Asset Class", "Quantity", "Purchase Price", "Total Cost"]
-        print("\nCurrent Portfolio:\n")
-        print(tabulate(rows, headers=headers, tablefmt="fancy_grid"))
-        print()
-
     # Rendering tables for the price of assets
     def render_price_table(self, df, ticker: str, *, period: Optional[str] = None):
         if df is None or getattr(df, "empty", True):
@@ -134,5 +113,34 @@ class CLIView:
         plt.close()
         print(f"Chart saved to: {out_path}")
         return out_path
+
+    # Rendering portfolio screen
+    def render_portfolio_with_market(self, rows, summary):
+        
+        maxcolwidths = [  5,    18,   16,    12,     8,   12,     14,    12,    14,    12,   8 ]
+        
+        headers = [
+            "Ticker", "Name", "Sector", "Asset Class", "Quantity", "Purchase Price", "Transaction Value", "Current Price", "Current Value", "Gain/Loss", "Return %"
+        ]
+        print("\nCurrent Portfolio (with market values):\n")
+        print(tabulate(rows, headers=headers, tablefmt="fancy_grid", maxcolwidths=maxcolwidths))
+        print()
+    
+        ti = summary.get("total_invested")
+        tc = summary.get("total_current")
+        tg = summary.get("total_gain")
+        tr = summary.get("total_return_pct")
+
+        print("Overall portfolio performance:")
+        print(f"Total invested: {ti:,.2f}")
+        if tc is None:
+            print("Total current: N/A")
+            print("Total gain/loss: N/A")
+            print("Total return %: N/A")
+        else:
+            print(f"Current portfolio value: {tc:,.2f}")
+            print(f"Total gain/loss: {tg:,.2f}")
+            print(f"Total return (%): {tr:.2f}%")
+        print()
 
     

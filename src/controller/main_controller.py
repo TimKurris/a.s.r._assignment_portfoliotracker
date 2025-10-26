@@ -1,4 +1,4 @@
-# Controller orchestrates flows and calls View for rendering and Model for data.
+# Importing from other folders
 from src.view.cli_view import CLIView
 from src.model.portfolio import Portfolio, Asset
 
@@ -151,7 +151,67 @@ class MainController:
     # Defining the 'portfolio' screen
     def _handle_portfolio(self):
         assets = self.portfolio.list_assets()
-        self.view.render_portfolio_table(assets)
+        if not assets:
+            self.view.show_info("Your portfolio is empty. Use 'add_assets' to add positions.")
+            return
+        
+        
+        import yfinance as yf
+        
+        price_dict = {}
+        name_dict = {}
+        for a in assets:
+            ticker = a.ticker
+            try:
+                hist = yf.Ticker(ticker).history(period="1d")
+                if not hist.empty:
+                    price_dict[ticker] = float(hist["Close"].iloc[-1])
+            except Exception:
+                pass
+                
+            try:    
+                info = yf.Ticker(ticker).get_info()
+                name_dict[ticker] = info.get("shortName") or info.get("longName") or ticker
+            except Exception:
+                name_dict[ticker] = ticker
+        
+        self.portfolio.update_current_prices(price_dict)
+        
+        rows = []
+        for a in assets:
+            tot_cost = a.total_cost
+            cur_price = a.current_price
+            cur_value = a.current_value
+            u_gain = a.unrealized_gain
+            ret_pct = a.return_pct
+            
+            rows.append([
+                a.ticker,
+                name_dict.get(a.ticker, a.ticker),
+                a.sector,
+                a.asset_class,
+                a.quantity,
+                f"{a.purchase_price:.2f}",
+                f"{tot_cost:.2f}",
+                ("N/A" if cur_price is None else f"{cur_price:.2f}"),
+                ("N/A" if cur_value is None else f"{cur_value:.2f}"),
+                ("N/A" if u_gain is None else f"{u_gain:.2f}"),
+                ("N/A" if ret_pct is None else f"{ret_pct:.2f}%"),
+            ])
+
+        total_invested = self.portfolio.total_invested_value()
+        total_current = self.portfolio.total_current_value()
+        total_gain = self.portfolio.total_unrealized_gain()
+        total_return_pct = self.portfolio.total_return_pct()
+
+        summary = {
+            "total_invested": total_invested,
+            "total_current": total_current,
+            "total_gain": total_gain,
+            "total_return_pct": total_return_pct,
+        }
+
+        self.view.render_portfolio_with_market(rows, summary)
         self._go_home()
 
     # Defining the 'price' screen
@@ -170,6 +230,7 @@ class MainController:
         import yfinance as yf
         import pandas as pd
 
+        # Creating the 'current' price screen
         if mode in ("", "current"):
             try:
                 data = yf.Ticker(ticker).history(period="1d")
@@ -185,6 +246,7 @@ class MainController:
                 self.view.show_error(f"Failed to fetch price for {ticker}: {e}")
                 return
     
+        # Creating the 'historical' price screen
         elif mode == "historical":
             period = input("Period (e.g., 1mo, 3mo, 6mo, 1y, 5y, max (default is '1mo')): ").strip() or "1mo"
             if period.lower() == "cancel":
