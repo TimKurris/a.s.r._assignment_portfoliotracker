@@ -18,6 +18,7 @@ class CLIView:
             "Available commands:\n"
             "add_assets : Add a new asset or increase an existing position.\n"
             "portfolio  : Show your current portfolio.\n"
+            "simulate   : Monte Carlo over 15 years (100,000 paths).\n"
             "weights    : Show portfolio weights by asset / asset class / sector.\n"
             "price      : Show the current or historical price for a ticker.\n"
             "chart      : Save a price chart (one or more tickers).\n"
@@ -150,3 +151,55 @@ class CLIView:
         headers = ["Category", "Value", "Weight"]
         print(tabulate(rows, headers=headers, tablefmt="fancy_grid"))
         print()
+
+    # Rendering the tables for the simulation outcomes
+    def render_simulation_summary(self, terminal_stats: dict):
+        p = terminal_stats["percentiles"]
+        rows = [
+            ["Start value - V0 (Current portfolio value)", f"{terminal_stats['v0']:,.2f}"],
+            [f"Median @ {terminal_stats['horizon_years']}y (‘most typical’ outcome)", f"{p['p50']:,.2f}"],
+            ["5th percentile (pessimistic outcome)",  f"{p['p5']:,.2f}"],
+            ["25th percentile (lower-middle outcome)", f"{p['p25']:,.2f}"],
+            ["75th percentile (upper-middle outcome)", f"{p['p75']:,.2f}"],
+            ["95th percentile (optimistic outcome)", f"{p['p95']:,.2f}"],
+            ["Expected (mean) terminal value (mathematical average)", f"{terminal_stats['expected']:,.2f}"],
+            ["Prob. terminal value < V0 (prob. portfolio loses value)", f"{100*terminal_stats['prob_loss']:.2f}%"],
+            ["Simulated paths", f"{terminal_stats['n_paths']:,}"],
+        ]
+        print("\nSimulation summary:\n")
+        print(tabulate(rows, headers=["Metric", "Value"], tablefmt="fancy_grid"))
+        print()
+    
+    def render_simulation_assumptions(self, assumptions: dict):
+        rows = [
+            ["History period", assumptions["history_period"]],
+            ["Observations (daily)", f'{assumptions["n_obs"]:,}'],
+            ["μ (annual) from data", f'{assumptions["mu_raw"]:.4f}'],
+            ["σ (annual) from data", f'{assumptions["sigma_raw"]:.4f}'],
+            ["Scenario μ scale", f'{assumptions["mu_scale"]:.2f}'],
+            ["Scenario σ scale", f'{assumptions["sigma_scale"]:.2f}'],
+            ["μ used (after scale)", f'{assumptions["mu_used"]:.4f}'],
+            ["σ used (after scale)", f'{assumptions["sigma_used"]:.4f}'],
+        ]
+        print("\nSimulation assumptions:\n")
+        print(tabulate(rows, headers=["Parameter", "Value"], tablefmt="fancy_grid"))
+        print()
+
+    # Rendering the simulation chart
+    def render_simulation_fanchart(self, years, bands, out_path: str):
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+
+        plt.figure()
+        
+        plt.fill_between(years, bands["p5"],  bands["p95"], alpha=0.2, label="5–95% range")
+        plt.fill_between(years, bands["p25"], bands["p75"], alpha=0.3, label="25–75% range")
+        
+        plt.plot(years, bands["p50"], label="Median")
+        plt.title("Portfolio value — Monte Carlo fan chart")
+        plt.xlabel("Year")
+        plt.ylabel("Value")
+        plt.legend()
+        plt.tight_layout()
+        plt.savefig(out_path)
+        plt.close()
+        print(f"Fan chart saved to: {out_path}")

@@ -38,6 +38,8 @@ class MainController:
                 self._handle_chart()
             elif cmd == "weights":
                 self._handle_weights()
+            elif cmd == "simulate":
+                self._handle_simulation()
             else:
                 self.view.show_error("Unknown command. Type 'help' to see the available commands.")
 
@@ -377,4 +379,52 @@ class MainController:
         self._go_home()
 
 
-    
+    # Method that handels the simulation input
+    def _handle_simulation(self):
+        if self.portfolio.is_empty():
+            self.view.show_info("Your portfolio is empty. Add assets first.")
+            return
+        
+        self._refresh_market()
+
+        self.view.show_info("Choose history period for estimating returns (default 5y): 1y / 3y / 5y / 10y / max")
+        history_period = (input("> ").strip().lower() or "5y")
+        allowed_periods = {"1y", "3y", "5y", "10y", "max"}
+        if history_period not in allowed_periods:
+            self.view.show_info("Unknown period, thus using default '5y'.")
+            history_period = "5y"
+        
+        self.view.show_info("Choose scenario (default neutral): conservative / neutral / optimistic")
+        scenario = (input("> ").strip().lower() or "neutral")
+
+        SCENARIOS = {
+            "conservative": (0.6, 1.2),
+            "neutral": (1.0, 1.0),
+            "optimistic": (1.2, 0.9),
+        }
+        mu_scale, sigma_scale = SCENARIOS.get(scenario, (1.0, 1.0))
+
+        try:
+            results = self.portfolio.simulate_future(years=15, paths=100_000, history_period=history_period, mu_scale=mu_scale, sigma_scale=sigma_scale,)
+        except Exception as e:
+            self.view.show_error(f"Simulation failed: {e}")
+            return
+        
+        self.view.render_simulation_assumptions(results["assumptions"])
+
+        terminal_stats = {
+            "percentiles": results["percentiles"],
+            "expected": results["expected"],
+            "prob_loss": results["prob_loss"],
+            "horizon_years": 15,
+            "n_paths": 100_000,
+            "v0": results["v0"],
+        }
+        self.view.render_simulation_summary(terminal_stats)
+        self._go_home()
+
+        from datetime import datetime
+        import os
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        out_path = os.path.join("out", "charts", f"simulation_fanchart_{ts}.png")
+        self.view.render_simulation_fanchart(results["years"], results["bands"], out_path)

@@ -35,8 +35,10 @@ class Asset:
             return None
         return (self.current_value / self.total_cost - 1.0) * 100.0
 
+    
 # Structuring memory
 class Portfolio:
+    
     def __init__(self) -> None:
         self._assets: List[Asset] = []
 
@@ -94,3 +96,119 @@ class Portfolio:
         for a in self._assets:
             if a.ticker in price_dict:
                 a.current_price = price_dict[a.ticker]
+
+
+    # Staticmethod to make sure that loockback_history fetches the selected data
+    @staticmethod
+    def _fetch_prices(ticker: str, history_period: str):
+        import yfinance as yf
+        import pandas as pd
+
+        if history_period == "max":
+            df = yf.Ticker(ticker).history(period="max", interval="1d", auto_adjust=True)
+        else:
+            df = yf.Ticker(ticker).history(period=history_period, interval="1d", auto_adjust=True)
+
+        if df is None or df.empty:
+            return None
+
+        df = df.dropna(subset=["Close"])
+        df = df.loc[~df.index.duplicated(keep="first")]
+        return df
+    
+    # Method that runs the simulation
+    def simulate_future(self, years: int = 15, paths: int = 100_000, history_period: str = "5y", mu_scale: float = 1.0, sigma_scale: float = 1.0,):
+        import numpy as np
+        import pandas as pd
+        import yfinance as yf
+
+        if self.is_empty():
+            raise ValueError("Portfolio is empty.")
+        
+        tickers = [a.ticker for a in self._assets]
+        values = np.array(
+            [(a.current_value if a.current_value is not None else a.total_cost) for a in self._assets],
+            dtype=float
+        )
+        V0 = float(values.sum())
+        if V0 <= 0:
+            raise ValueError("Total portfolio value is zero; cannot simulate.")
+        
+        weights = values / V0
+
+        series_list = []
+        for t in tickers:
+            df = self._fetch_prices(t, history_period) 
+            if df is not None and not df.empty:
+                series_list.append(df["Close"].rename(t))
+
+        if not series_list:
+            raise RuntimeError("No historical data retrieved for simulation.")
+
+        
+        prices = pd.concat(series_list, axis=1)
+
+        lookback_days = {"1y": 252, "3y": 756, "5y": 1260, "10y": 2520}
+        if history_period in lookback_days:
+            needed = lookback_days[history_period] + 1
+            prices = prices.tail(needed)
+
+        prices = prices.dropna(how="all")
+
+        log_rets = np.log(prices / prices.shift(1)).dropna(how="any")
+        if log_rets.empty or log_rets.shape[0] < 60:
+            raise RuntimeError("Not enough data to estimate portfolio returns.")
+        
+        aligned_w = np.array([weights[tickers.index(col)] for col in log_rets.columns], dtype=float)
+        port_log_daily = (log_rets * aligned_w).sum(axis=1)
+
+        TRADING_DAYS = 252.0
+        mu_raw = float(port_log_daily.mean() * TRADING_DAYS)
+        sigma_raw = float(port_log_daily.std(ddof=1) * np.sqrt(TRADING_DAYS))
+
+        mu = mu_raw * mu_scale
+        sigma = sigma_raw * sigma_scale
+
+        Z = np.random.normal(size=(paths, years))
+        drift = (mu -0.5 * sigma * sigma)
+        shock = sigma
+        increments = np.exp(drift + shock * Z)
+
+        paths_mat = np.empty((paths, years + 1), dtype=float)
+        paths_mat[:, 0] = V0
+        paths_mat[:, 1:] = V0 * np.cumprod(increments, axis=1)
+
+        years_axis = list(range(0, years + 1))
+        p5  = np.percentile(paths_mat, 5,  axis=0)
+        p25 = np.percentile(paths_mat, 25, axis=0)
+        p50 = np.percentile(paths_mat, 50, axis=0)
+        p75 = np.percentile(paths_mat, 75, axis=0)
+        p95 = np.percentile(paths_mat, 95, axis=0)
+
+        terminal = paths_mat[:, -1]
+        summary = {
+            "v0": V0,
+            "expected": float(terminal.mean()),
+            "prob_loss": float((terminal < V0).mean()),
+            "percentiles": {
+                "p5":  float(np.percentile(terminal, 5)),
+                "p25": float(np.percentile(terminal, 25)),
+                "p50": float(np.percentile(terminal, 50)),
+                "p75": float(np.percentile(terminal, 75)),
+                "p95": float(np.percentile(terminal, 95)),
+            },
+            "years": years_axis,
+            "bands": {"p5": p5, "p25": p25, "p50": p50, "p75": p75, "p95": p95},
+
+            "assumptions": {
+                "history_period": history_period,
+                "n_obs": int(len(port_log_daily)),
+                "mu_raw": mu_raw,
+                "sigma_raw": sigma_raw,
+                "mu_used": mu,
+                "sigma_used": sigma,
+                "mu_scale": mu_scale,
+                "sigma_scale": sigma_scale,
+            },
+        }
+        return summary
