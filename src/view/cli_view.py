@@ -5,7 +5,6 @@ from tabulate import tabulate
 import matplotlib.pyplot as plt
 import os
 from datetime import datetime
-import textwrap
 
 
 class CLIView:

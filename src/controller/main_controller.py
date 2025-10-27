@@ -89,7 +89,7 @@ class MainController:
             self._go_home()
             return
         
-        asset_class = self.view.ask_non_numeric_text("Asset class (e.g., Equity, Bond, Cash, ETF)", normalize=str.title)
+        asset_class = self.view.ask_non_numeric_text("Asset class (e.g., Equity, Bond, Cash, ETF)", normalize=str.upper)
         if asset_class == "__CANCEL__":
             self.view.show_info("Addition canceled.\n")
             self._go_home()
@@ -151,32 +151,6 @@ class MainController:
         self.view.show_info(f"\nUpdated position for {ticker}:")
         self.view.show_info(f"New quantity: {asset.quantity:.2f}, Weighted average price: {asset.purchase_price:.2f}")
         self._go_home()
-
-    # General method to fetch the latest prices and company name
-    def _refresh_market(self):
-        assets = self.portfolio.list_assets()
-        price_dict = {}
-        name_dict = {}
-
-        import yfinance as yf
-
-        for a in assets:
-            ticker = a.ticker
-            try:
-                hist = yf.Ticker(ticker).history(period="1d")
-                if not hist.empty:
-                    price_dict[ticker] = float(hist["Close"].iloc[-1])
-            except Exception:
-                pass
-                
-            try:    
-                info = yf.Ticker(ticker).get_info()
-                name_dict[ticker] = info.get("shortName") or info.get("longName") or ticker
-            except Exception:
-                name_dict[ticker] = ticker
-
-        self.portfolio.update_current_prices(price_dict)
-        return name_dict
     
     # Defining the 'portfolio' screen
     def _handle_portfolio(self):
@@ -185,7 +159,7 @@ class MainController:
             self.view.show_info("Your portfolio is empty. Use 'add_assets' to add positions.")
             return
         
-        name_dict = self._refresh_market()
+        name_dict = self.portfolio.refresh_market()
         
         rows = []
         for a in assets:
@@ -233,24 +207,17 @@ class MainController:
             self._go_home()
             return
         
-        import yfinance as yf
-        import pandas as pd
-
         # Creating the 'current' price screen
         if mode in ("", "current"):
             try:
-                data = yf.Ticker(ticker).history(period="1d")
-                if data.empty:
-                    self.view.show_error(f"No price data for {ticker}.")
-                    return
-                last_close = float(data["Close"].iloc[-1])
-                df_cur = pd.DataFrame({"Date": [data.index[-1]], "Close": [last_close]}).set_index("Date")
-                self.view.render_price_table(df_cur, ticker)
-                self._go_home()
-                return
+                df_cur = self.portfolio.get_current_price_df(ticker)
             except Exception as e:
                 self.view.show_error(f"Failed to fetch price for {ticker}: {e}")
                 return
+            
+            self.view.render_price_table(df_cur, ticker)
+            self._go_home()
+            return
     
         # Creating the 'historical' price screen
         elif mode == "historical":
@@ -260,15 +227,12 @@ class MainController:
                 return
             
             try:
-                df = yf.Ticker(ticker).history(period=period)
-                if df.empty:
-                    self.view.show_error(f"No historical data for {ticker} (period={period}).")
-                    return
+                df_hist = self.portfolio.get_history_df(ticker, period=period, interval="1d")
             except Exception as e:
-                self.view.show_error(f"Failed to fetch history for {ticker}: {e}")
+                self.view.show_error(f"Failed to fetch price history for {ticker}: {e}")
                 return
             
-            self.view.render_price_table(df[["Close"]], ticker, period=period)
+            self.view.render_price_table(df_hist, ticker, period=period)
             self._go_home()
             return
             
@@ -307,36 +271,17 @@ class MainController:
         do_normalize = normalize.startswith("yes")
 
         try:
-            import yfinance as yf
-            import pandas as pd
+            combined, valid = self.portfolio.get_timeseries(tickers=tickers, period=period, interval=interval, normalize=do_normalize,)
         except Exception as e:
-            self.view.show_error(f"Failed to import dependencies: {e}")
+            self.view.show_error(f"Failed to prepare chart data: {e}")
             return
         
-        combined = None
-        valid = []
-
-        for t in tickers:
-            try:
-                df = yf.Ticker(t).history(period=period, interval=interval)
-            except Exception as e:
-                self.view.show_error(f"Failed to fetch data for {t}: {e}")
-                continue
-
-            if df is None or df.empty:
-                self.view.show_error(f"No data for {t} (period={period}, interval={interval}). Skipping.")
-                continue
-
-            s = df["Close"].rename(t)
-            if do_normalize and not s.empty:
-                s = (s / s.iloc[0]) * 100
-
-            combined = s.to_frame() if combined is None else combined.join(s, how="outer")
-            valid.append(t)
-
         if not valid or combined is None or combined.empty:
-            self.view.show_error("No valid data retrieved for the provided tickers.")
+            self.view.show_error("No valid data retrieved for the provided ticker(s).")
             return
+        
+        self.view.render_prices_chart(combined, valid, period, interval, do_normalize)
+        self._go_home
 
         # Delegating the rendering process to the 'view' folder
         self.view.render_prices_chart(combined, valid, period, interval, do_normalize)
@@ -348,14 +293,9 @@ class MainController:
             self.view.show_info("Your portfolio is empty. Add assets first.")
             return
         
-        _ = self._refresh_market()
+        _ = self.portfolio.refresh_market()
 
-        total = self.portfolio.total_current_value()
-        if total is None or total == 0:
-            self.view.show_error("Cannot calculate weights: no current values available.")
-            return
-        
-        self.view.show_info(f"\nCurrent portfolio value: {total:,.2f}\n")
+        self.view.show_info(f"\nCurrent portfolio value: {self.portfolio.total_current_value():,.2f}\n")
 
         self.view.show_info("Show weights by: asset / asset_class / sector")
         choice = input("> ").strip().lower() or "asset"
@@ -363,19 +303,19 @@ class MainController:
             self.view.show_error("Invalid choice. Please choose: asset / asset class / sector.")
             return
         
-        group_values = {}
-        for a in self.portfolio.list_assets():
-            key = a.ticker if choice == "asset" else (a.asset_class if choice == "asset_class" else a.sector)
-            value = a.current_value if a.current_value is not None else a.total_cost
-            group_values[key] = group_values.get(key, 0) + value
+        try:
+            rows, total = self.portfolio.group_weights(group_by=choice, use_current=True)
+        except Exception as e:
+            self.view.show_error(f"Failed to compute weights: {e}")
+            return
+        
+        if not rows or total <= 0:
+            self.view.show_error("Cannot calculate weights: no values available.")
+            return
+        
+        table_rows = [[k, f"{v:,.2f}", f"{w:.2f}%"] for (k, v, w) in rows]
 
-        rows = []
-        for group, value in group_values.items():
-            weight = (value / total) * 100
-            rows.append([group, f"{value:,.2f}", f"{weight:.2f}%"])
-        rows.sort(key=lambda x: float(x[1].replace(',', '')), reverse=True)
-
-        self.view.render_weights_table(rows, title=f"Weights by {choice}:")
+        self.view.render_weights_table(table_rows, title=f"Weights by {choice}:")
         self._go_home()
 
 
@@ -385,7 +325,7 @@ class MainController:
             self.view.show_info("Your portfolio is empty. Add assets first.")
             return
         
-        self._refresh_market()
+        self.portfolio.refresh_market()
 
         self.view.show_info("Choose history period for estimating returns (default 5y): 1y / 3y / 5y / 10y / max")
         history_period = (input("> ").strip().lower() or "5y")

@@ -73,6 +73,32 @@ class Portfolio:
         asset.purchase_price = total_cost / new_total_qty
         return True
 
+    # General method to fetch the latest prices and company name
+    def refresh_market(self) -> dict[str, str]:
+        
+        import yfinance as yf
+        price_dict: dict[str, float] = {}
+        name_dict: dict[str, str] = {}
+
+        for a in self._assets:
+            t = a.ticker
+            try:
+                hist = yf.Ticker(t).history(period="1d")
+                if not hist.empty:
+                    price_dict[t] = float(hist["Close"].iloc[-1])
+            except Exception:
+                pass
+                
+            try:    
+                info = yf.Ticker(t).get_info()
+                name = info.get("shortName") or info.get("longName") or t
+            except Exception:
+                name = t
+            name_dict[t] = name
+
+        self.update_current_prices(price_dict)
+        return name_dict
+
     # Calculations for 'portfolio' screen
     def total_invested_value(self) -> float:
         return sum(a.total_cost for a in self._assets)
@@ -97,6 +123,115 @@ class Portfolio:
             if a.ticker in price_dict:
                 a.current_price = price_dict[a.ticker]
 
+
+    def get_current_price_df(self, ticker: str):
+        import yfinance as yf
+        import pandas as pd
+
+        try:
+            hist = yf.Ticker(ticker).history(period="1d")
+        except Exception as e:
+            raise RuntimeError(f"yfinance error: {e}")
+        
+        if hist is None or hist.empty or "Close" not in hist:
+            raise RuntimeError("No price data returned.")
+        
+        last_close = float(hist["Close"].iloc[-1])
+        df = pd.DataFrame({"Close": [last_close]}, index=[hist.index[-1]])
+        return df
+
+    def get_history_df(self, ticker: str, period: str = "1mo", interval: str = "1d"):
+        import yfinance as yf
+
+        try:
+            df = yf.Ticker(ticker).history(period=period, interval=interval)
+        except Exception as e:
+            raise RuntimeError(f"yfinance error: {e}")
+
+        if df is None or df.empty or "Close" not in df:
+            raise RuntimeError(f"No historical data for {ticker} (period={period}, interval={interval}).")
+
+        # Ensure only Close is passed down to the View (cleaner MVC boundary)
+        return df[["Close"]]
+
+
+    def get_timeseries(self, tickers: list[str], period: str = "1y", interval: str = "1d", normalize: bool = False,):
+
+        import yfinance as yf
+        import pandas as pd
+        import numpy as np
+
+        series_list = []
+        valid = []
+
+        for t in tickers:
+            try:
+                df = yf.Ticker(t).history(period=period, interval=interval, auto_adjust=True)
+            except Exception:
+                continue
+            if df is None or df.empty or "Close" not in df:
+                continue
+            s = df["Close"].rename(t)
+            series_list.append(s)
+            valid.append(t)
+        
+        if not series_list:
+            raise RuntimeError("No data retrieved for the provided tickers.")
+        
+        combined = series_list[0].to_frame()
+        for s in series_list[1:]:
+            combined = combined.join(s, how="outer")
+
+        combined = combined.sort_index()
+        combined = combined.ffill() 
+        combined = combined.dropna(how="all") 
+        combined = combined.loc[:, combined.notna().any()]
+
+        if normalize:
+            for col in combined.columns:
+                first_valid = combined[col].first_valid_index()
+                if first_valid is not None:
+                    base = combined.at[first_valid, col]
+                    if np.isfinite(base) and base != 0:
+                        combined[col] = (combined[col] / base) * 100.0
+
+        return combined, valid
+
+
+    def group_weights(self, group_by: str = "asset", use_current: bool = True):
+        
+        def _val(a):
+            if use_current:
+                return a.current_value if a.current_value is not None else a.total_cost
+            return a.total_cost
+
+        def _key(a):
+            if group_by == "asset":
+                return a.ticker
+            elif group_by == "asset_class":
+                return a.asset_class
+            elif group_by == "sector":
+                return a.sector
+            else:
+                raise ValueError("group_by must be one of: 'asset', 'asset_class', 'sector'.")
+        
+        totals: dict[str, float] = {}
+        for a in self._assets:
+            k = _key(a)
+            v = _val(a)
+            totals[k] = totals.get(k, 0.0) + (v if v is not None else 0.0)
+        
+        grand_total = float(sum(totals.values()))
+        if grand_total <= 0:
+            return [], 0.0
+        
+        rows = []
+        for k, v in totals.items():
+            w = (v / grand_total) * 100.0
+            rows.append((k, v, w))
+        
+        rows.sort(key=lambda t: t[1], reverse=True)
+        return rows, grand_total
 
     # Staticmethod to make sure that loockback_history fetches the selected data
     @staticmethod
@@ -154,6 +289,10 @@ class Portfolio:
             prices = prices.tail(needed)
 
         prices = prices.dropna(how="all")
+
+        prices = prices.sort_index()
+        prices = prices.ffill()
+        prices = prices.dropna(how="any")
 
         log_rets = np.log(prices / prices.shift(1)).dropna(how="any")
         if log_rets.empty or log_rets.shape[0] < 60:
